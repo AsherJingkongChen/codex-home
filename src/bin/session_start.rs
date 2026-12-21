@@ -1,14 +1,21 @@
 //! session_start: tells the person and the model what kind of start this is, with the details
-//! the event carries that the header and vitals line do not already say.
+//! the event and its transcript carry that the header and vitals line do not already say.
 
 use std::process::ExitCode;
 
-use codex_home::vitals::{Vitals, hours_minutes};
+use codex_home::vitals::hours_minutes;
 use codex_home::{
-    Event, Moment, for_human, for_model, merge, read_moment, send, text, to_human, to_model,
+    Moment, for_human, for_model, merge, read_moment, send, text, to_human, to_model,
 };
+use jiff::Timestamp;
+use serde_json::Value;
 
-/// The `source` values Claude Code documents for SessionStart, as a sentence each.
+/// How long a prompt cache lives in Codex: 30 minutes, the default its client asks for
+/// (`prompt_cache_ttl: None`, app-server/src/request_processors/turn_processor.rs:824 at
+/// rust-v0.179.0).
+const CACHE_SECONDS: i64 = 30 * 60;
+
+/// The `source` values Codex documents for SessionStart, as a sentence each.
 fn explain(source: &str) -> &'static str {
     match source {
         "startup" => "Started.",
@@ -28,42 +35,39 @@ fn cache_state(expired: bool) -> String {
     .to_owned()
 }
 
-/// Every other field the event carries, one sentence each; a missing field gives none.
-fn details(event: &Event) -> Vec<String> {
-    let input = &event.input;
+/// When the last reply was: the time of the transcript's last token count, which every
+/// reply writes. A start runs before its turn's first request, so none of its own is there.
+fn last_reply(moment: &Moment) -> Option<Timestamp> {
+    std::fs::read_to_string(text(&moment.event, "transcript_path"))
+        .ok()?
+        .lines()
+        .rev()
+        .find(|line| line.contains(r#""type":"token_count""#) && line.contains("last_token_usage"))
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|row| row["timestamp"].as_str()?.parse().ok())
+}
+
+/// The time since the last reply and what it means for the prompt cache, one sentence each.
+/// Codex sends neither, so both come from the transcript; none before the first reply, and
+/// none after a compaction, which has just written the history anew.
+fn details(moment: &Moment) -> Vec<String> {
+    let seconds = match text(&moment.event, "source") {
+        "compact" => None,
+        _ => last_reply(moment).map(|time| moment.now.timestamp().duration_since(time).as_secs()),
+    };
     [
-        input["seconds_since_last_response"]
-            .as_i64()
-            .map(|seconds| format!("Last reply {} ago.", hours_minutes(seconds))),
-        input["prompt_cache_likely_expired"]
-            .as_bool()
-            .map(cache_state),
+        seconds.map(|seconds| format!("Last reply {} ago.", hours_minutes(seconds))),
+        seconds.map(|seconds| cache_state(seconds >= CACHE_SECONDS)),
     ]
     .into_iter()
     .flatten()
     .collect()
 }
 
-/// SessionStart with source `compact` runs before Claude Code writes this compaction's
-/// boundary row, so the transcript counts one compaction short at that moment, and its
-/// last usage is still the full context from before. The extra compaction and the
-/// emptied context live only in this output; the card keeps counting rows.
-fn count_pending(moment: Moment) -> Moment {
-    let compacted = text(&moment.event, "source") == "compact";
-    Moment {
-        vitals: Vitals {
-            compactions: moment.vitals.compactions + u64::from(compacted),
-            context_tokens: if compacted { 0 } else { moment.vitals.context_tokens },
-            ..moment.vitals
-        },
-        ..moment
-    }
-}
-
 fn main() -> ExitCode {
-    let moment = count_pending(read_moment());
+    let moment = read_moment();
     let sentence = std::iter::once(explain(text(&moment.event, "source")).to_owned())
-        .chain(details(&moment.event))
+        .chain(details(&moment))
         .collect::<Vec<_>>()
         .join(" ");
     send(merge([

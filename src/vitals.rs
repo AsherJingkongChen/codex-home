@@ -203,9 +203,12 @@ fn compact_window(window: Option<u64>) -> u64 {
     number("model_auto_compact_token_limit").map_or(natural, |limit| limit.min(natural))
 }
 
-/// `claude-opus-5-5` becomes `opus 5.5`; a trailing date or `[1m]` tag is dropped.
+/// `claude-opus-5-5` becomes `opus 5.5`; a trailing date or `[1m]` tag is dropped. Any
+/// other id, such as Codex's `gpt-6.3-astra` or `gpt-6-luna`, is already a name and stays.
 pub fn model_name(model: &str) -> String {
-    let bare = model.trim_start_matches("claude-");
+    let Some(bare) = model.strip_prefix("claude-") else {
+        return model.to_owned();
+    };
     let bare = bare.split('[').next().unwrap_or(bare);
     let parts: Vec<&str> = bare
         .split('-')
