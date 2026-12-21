@@ -1,14 +1,16 @@
-//! post_tool_use: after a Read, an Edit, or a Write, tells the person and the model which
-//! lines it touched, from the tool's structured result, which the model never sees. Every
-//! other tool gets nothing. The sentence carries no header: PostToolBatch marks the time.
-//! So the binary reads the event alone and leaves the session's card untouched.
+//! post_tool_use: after every tool call, marks the time and the vitals for the model. Codex
+//! has no batch event, so each call gets the mark, and the last one before a reply is when
+//! the turn was handed in. After a Read, an Edit, or a Write it also tells which lines it
+//! touched, from the tool's structured result, which the model never sees. Only the model
+//! reads it: Codex draws every `systemMessage` under the tool's own row on the person's
+//! screen, where the call itself already shows.
 
 use std::process::ExitCode;
 
 use serde_json::Value;
 
 use codex_home::stat::amount;
-use codex_home::{Output, merge, read_event, send, text, to_human, to_model};
+use codex_home::{for_model, read_moment, send, text, to_model};
 
 /// The file name alone: the model knows which file it just touched, and the person sees
 /// the tool call, so the folders only lengthen the line.
@@ -89,16 +91,17 @@ fn write(response: &Value) -> Option<String> {
 }
 
 fn main() -> ExitCode {
-    let event = read_event();
+    let moment = read_moment();
+    let event = &moment.event;
     let response = &event.input["tool_response"];
-    let sentence = match text(&event, "tool_name") {
+    let sentence = match text(event, "tool_name") {
         "Read" => read(response),
         "Edit" => edit(response),
         "Write" => write(response),
         _ => None,
     };
-    send(match sentence {
-        Some(sentence) => merge([to_human(sentence.clone()), to_model(&event, sentence)]),
-        None => Output::new(),
-    })
+    send(to_model(
+        event,
+        for_model(&moment, &sentence.unwrap_or_default()),
+    ))
 }
