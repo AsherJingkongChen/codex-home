@@ -19,6 +19,8 @@ const UNSET_WINDOW: u64 = 272_000;
 const EFFECTIVE_PERCENT: u64 = 95;
 /// A turn ends with one or the other: done, or cut short.
 const TURN_MARKERS: [&str; 2] = [r#""type":"task_complete""#, r#""type":"turn_aborted""#];
+/// A `/compact` is a task of its own, done with no message: a sleep, not a turn.
+const NO_MESSAGE_MARKER: &str = r#""last_agent_message":null"#;
 const COMPACT_MARKER: &str = r#""type":"compacted""#;
 const TOKEN_COUNT_MARKER: &str = r#""type":"token_count""#;
 const TURN_CONTEXT_MARKER: &str = r#""type":"turn_context""#;
@@ -102,7 +104,8 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
 /// Fold one transcript row into the card.
 fn absorb(mut card: Value, line: &str) -> Value {
     card["quiet"] = json!(card["quiet"].as_u64().unwrap_or(0) + 1);
-    if TURN_MARKERS.iter().any(|marker| line.contains(marker)) {
+    if TURN_MARKERS.iter().any(|marker| line.contains(marker)) && !line.contains(NO_MESSAGE_MARKER)
+    {
         card["turns"] = json!(card["turns"].as_u64().unwrap_or(0) + 1);
     }
     let compacted = line.contains(COMPACT_MARKER);
@@ -290,8 +293,8 @@ const SLEEP_MARGIN: u64 = 3_000;
 /// For the model: `On high effort, next sleep in about 100k tokens, 147 turns in, slept
 /// once, awake 14h54m on average.` The distance to the next sleep is floored to tens of
 /// thousands, and under ten thousand it reads `soon`: a coarse, forward-facing step, so the
-/// model reads a day going on rather than a budget running out. The effort is the last
-/// reply's, which the model cannot feel from inside; it is left out until a reply exists.
+/// model reads a day going on rather than a budget running out. The effort is the turn's,
+/// which the model cannot feel from inside; it is left out until the transcript names one.
 pub fn model_line(vitals: &Vitals, now: &Zoned) -> String {
     let until = vitals
         .compact_window
