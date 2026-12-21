@@ -1,13 +1,12 @@
 //! post_tool_use: after every tool call, marks the time and the vitals for the model. Codex
 //! has no batch event, so each call gets the mark, and the last one before a reply is when
-//! the turn was handed in. After a Read, an Edit, or a Write it also tells which lines it
-//! touched, from the tool's structured result, which the model never sees. Only the model
-//! reads it: Codex draws every `systemMessage` under the tool's own row on the person's
-//! screen, where the call itself already shows.
+//! the turn was handed in. After an apply_patch it also tells which files the patch touched
+//! and how many lines each gained and lost, counted from the patch: Codex hands a hook no
+//! structured result, and a patch carries no line numbers. Only the model reads it: Codex
+//! draws every `systemMessage` under the tool's own row on the person's screen, where the
+//! call itself already shows.
 
 use std::process::ExitCode;
-
-use serde_json::Value;
 
 use codex_home::stat::amount;
 use codex_home::{for_model, read_moment, send, text, to_model};
@@ -18,90 +17,65 @@ fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `lines 29 to 35`, or `line 29` when the range is one line.
-fn span(first: u64, last: u64) -> String {
-    match first == last {
-        true => format!("line {first}"),
-        false => format!("lines {first} to {last}"),
-    }
-}
-
-/// `Read SKILL.md at lines 120 to 239 of 926.` Images, PDFs, and notebooks get nothing.
-fn read(response: &Value) -> Option<String> {
-    let file = &response["file"];
-    let path = name(file["filePath"].as_str()?);
-    let start = file["startLine"].as_u64()?;
-    let count = file["numLines"].as_u64()?;
-    let total = file["totalLines"].as_u64()?;
-    (response["type"] == "text").then(|| match count {
-        0 => format!("Read nothing from {path}, which has {}.", amount(total as usize, "line")),
-        _ => format!("Read {path} at {} of {total}.", span(start, start + count - 1)),
-    })
-}
-
-/// `Edited SKILL.md at lines 29 to 35, adding 7 lines and removing 6.` The range covers the
-/// changed lines only, numbered in the new file, not the context around them. A row that
-/// opens with a backslash (`\ No newline at end of file`) is the diff's own note, not a
-/// line of either file.
-fn edit(response: &Value) -> Option<String> {
-    let path = name(response["filePath"].as_str()?);
-    let hunks = response["structuredPatch"].as_array()?;
-    let mut added = 0;
-    let mut removed = 0;
-    let mut changed: Vec<u64> = Vec::new();
-    for hunk in hunks {
-        let mut line = hunk["newStart"].as_u64()?;
-        for row in hunk["lines"].as_array()?.iter().filter_map(Value::as_str) {
-            match row.chars().next() {
-                Some('+') => {
-                    added += 1;
-                    changed.push(line);
-                    line += 1;
-                }
-                Some('-') => {
-                    removed += 1;
-                    changed.push(line);
-                }
-                Some('\\') => {}
-                _ => line += 1,
+/// One sentence for each file a patch touched, in the patch's order. `*** Update File:`,
+/// `*** Add File:`, or `*** Delete File:` opens a file, `@@` opens another place in it, and
+/// a row that opens with `+` or `-` is a line added or removed; the rows of a new file all
+/// open with `+`. Any other row, `*** Move to:` included, is context or the patch's own.
+fn patched(patch: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut open: Option<(&str, &str)> = None;
+    let (mut places, mut added, mut removed) = (0, 0, 0);
+    for row in patch.lines().chain(["*** End Patch"]) {
+        let next = ["Update", "Add", "Delete"]
+            .into_iter()
+            .find_map(|kind| Some((kind, row.strip_prefix(&format!("*** {kind} File: "))?)));
+        if next.is_some() || row == "*** End Patch" {
+            if let Some((kind, path)) = open.take() {
+                let path = name(path);
+                sentences.push(match kind {
+                    "Add" => write(path, added),
+                    "Delete" => format!("Deleted {path}."),
+                    _ => edit(path, places, added, removed),
+                });
             }
+            open = next;
+            (places, added, removed) = (0, 0, 0);
+        } else if row.starts_with("@@") {
+            places += 1;
+        } else if row.starts_with('+') {
+            added += 1;
+        } else if row.starts_with('-') {
+            removed += 1;
         }
     }
-    let first = *changed.iter().min()?;
-    let last = *changed.iter().max()?;
-    let places = match hunks.len() {
-        1 => String::new(),
-        count => format!(" in {count} places,"),
-    };
-    Some(format!(
-        "Edited {path}{places} at {}, adding {} and removing {removed}.",
-        span(first, last),
-        amount(added, "line"),
-    ))
+    sentences
 }
 
-/// `Created README.md with 120 lines.` or `Overwrote README.md with 120 lines.`
-fn write(response: &Value) -> Option<String> {
-    let path = name(response["filePath"].as_str()?);
-    let lines = amount(response["content"].as_str()?.lines().count(), "line");
-    match response["type"].as_str()? {
-        "create" => Some(format!("Created {path} with {lines}.")),
-        _ => Some(format!("Overwrote {path} with {lines}.")),
-    }
+/// `Edited SKILL.md, adding 7 lines and removing 6.`, or `Edited SKILL.md in 3 places, …`
+/// when the patch changed it in more than one.
+fn edit(path: &str, places: usize, added: usize, removed: usize) -> String {
+    let places = match places {
+        0 | 1 => String::new(),
+        count => format!(" in {count} places"),
+    };
+    format!(
+        "Edited {path}{places}, adding {} and removing {removed}.",
+        amount(added, "line"),
+    )
+}
+
+/// `Created README.md with 120 lines.`
+fn write(path: &str, lines: usize) -> String {
+    format!("Created {path} with {}.", amount(lines, "line"))
 }
 
 fn main() -> ExitCode {
     let moment = read_moment();
     let event = &moment.event;
-    let response = &event.input["tool_response"];
     let sentence = match text(event, "tool_name") {
-        "Read" => read(response),
-        "Edit" => edit(response),
-        "Write" => write(response),
-        _ => None,
+        "apply_patch" => patched(event.input["tool_input"]["command"].as_str().unwrap_or(""))
+            .join(" "),
+        _ => String::new(),
     };
-    send(to_model(
-        event,
-        for_model(&moment, &sentence.unwrap_or_default()),
-    ))
+    send(to_model(event, for_model(&moment, &sentence)))
 }
