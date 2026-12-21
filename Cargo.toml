@@ -11,6 +11,7 @@ repository = "https://github.com/AsherJingkongChen/codex-home"
 croner = { version = "4.0.2", default-features = false, features = ["jiff"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 serde_json = "1"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 unicode-script = "0.5.8"
 
 # A hook is a fresh process on every event, so startup and size are the budget.

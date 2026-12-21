@@ -8,20 +8,24 @@ use std::path::{Path, PathBuf};
 use jiff::{Timestamp, Zoned};
 use serde_json::{Value, json};
 
-/// The window when neither the environment nor the settings give one. Claude Code then
-/// falls back to the model's own context or a default of its own for that model, neither
-/// of which a hook can see. An unrecognized model gets 200k, and for any other model 200k
-/// only brings the cue early.
-const UNSET_WINDOW: u64 = 200_000;
-const TURN_MARKER: &str = r#""subtype":"turn_duration""#;
-const COMPACT_MARKER: &str = r#""subtype":"compact_boundary""#;
-const ASSISTANT_MARKER: &str = r#""type":"assistant""#;
-/// Rows in a row with no assistant usage before the format counts as changed: before the
-/// session's first reply, and after it, where one compaction alone writes some 300.
+/// The window when neither the transcript nor the config gives one. Codex then falls back
+/// to the model's own context from its catalog, which a hook does not read. An unrecognized
+/// model gets 272k (models-manager/src/model_info.rs:133 at rust-v0.179.0), and for any
+/// other model 272k only brings the cue early.
+const UNSET_WINDOW: u64 = 272_000;
+/// The share of a model's context window Codex lets it fill: its value for an unrecognized
+/// model (models-manager/src/model_info.rs:137 at rust-v0.179.0), and every catalog
+/// model's on 2026-12-21. A transcript's `model_context_window` is the window times this.
+const EFFECTIVE_PERCENT: u64 = 95;
+/// A turn ends with one or the other: done, or cut short.
+const TURN_MARKERS: [&str; 2] = [r#""type":"task_complete""#, r#""type":"turn_aborted""#];
+const COMPACT_MARKER: &str = r#""type":"compacted""#;
+const TOKEN_COUNT_MARKER: &str = r#""type":"token_count""#;
+const TURN_CONTEXT_MARKER: &str = r#""type":"turn_context""#;
+/// Rows in a row with no token count before the format counts as changed: before the
+/// session's first reply, and after it.
 const QUIET_ROWS_BEFORE_REPLY: u64 = 200;
 const QUIET_ROWS_AFTER_REPLY: u64 = 1000;
-/// How much of a transcript's end is read to find its `continued-in` row.
-const TAIL_BYTES: u64 = 4096;
 
 pub struct Vitals {
     pub model: String,
@@ -33,20 +37,19 @@ pub struct Vitals {
     pub started: Option<Timestamp>,
 }
 
-/// Read the vitals of a session. The counts live on a card beside the transcript, in
-/// `transcript/latest/<session_id>.json`, so each call reads only the rows the
+/// Read the vitals of a session. The counts live on a card, in
+/// `~/.codex/hooks/cards/<session_id>.json`, so each call reads only the rows the
 /// transcript gained since the last call. A missing transcript gives zeros. Rows that no
-/// longer parse, or many rows with no assistant usage, mean the format changed: that
-/// panics with a message, which Claude Code shows as a hook error and moves on.
-/// `announced_model` is the model the event itself names, as SessionStart does; it stands
-/// in until the transcript holds a reply, so a session's opening line already finds the
-/// window set for its model.
+/// longer parse, or many rows with no token count, mean the format changed: that panics
+/// with a message, which Codex shows as a failed hook and moves on. `announced_model` is
+/// the model the event itself names, as SessionStart does; it stands in until the
+/// transcript holds a turn.
 pub fn read_vitals(session_id: &str, transcript_path: &str, announced_model: &str) -> Vitals {
     vitals_from(&updated_card(session_id, transcript_path), announced_model)
 }
 
 /// The card of a session, brought up to date with the rows its transcript gained since the
-/// last call, and saved. A row Claude Code is still writing waits for the next call; it is
+/// last call, and saved. A row Codex is still writing waits for the next call; it is
 /// cut off before the text is decoded, since a half-written row can end inside a character.
 fn updated_card(session_id: &str, transcript_path: &str) -> Value {
     let Ok(mut transcript) = File::open(transcript_path) else {
@@ -56,7 +59,7 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
         .metadata()
         .expect("transcript should have metadata")
         .len();
-    let card_path = card_path(session_id, transcript_path);
+    let card_path = card_path(session_id);
     let card: Value = std::fs::read_to_string(&card_path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -65,7 +68,6 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
                 .as_u64()
                 .is_some_and(|offset| offset <= length)
         })
-        .or_else(|| inherited(session_id, transcript_path))
         .unwrap_or_else(|| json!({"offset": 0}));
     let offset = card["offset"].as_u64().unwrap_or(0);
     transcript
@@ -84,91 +86,23 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
     let mut card = text.lines().fold(card, absorb);
     card["offset"] = json!(offset + complete as u64);
     let quiet = card["quiet"].as_u64().unwrap_or(0);
-    let limit = match card["model"].is_null() {
+    let limit = match card["context_tokens"].is_null() {
         true => QUIET_ROWS_BEFORE_REPLY,
         false => QUIET_ROWS_AFTER_REPLY,
     };
     if quiet >= limit {
-        panic!("transcript has {quiet} rows in a row with no assistant usage; its format may have changed");
+        panic!(
+            "transcript has {quiet} rows in a row with no token count; its format may have changed"
+        );
     }
     save_card(&card_path, &card);
     card
 }
 
-/// Where the card of a continued session starts. When Claude Code moves a conversation to a
-/// new session id, as an update does when it restarts the session, the old transcript ends
-/// with a `continued-in` row naming the new id, and the new transcript opens with a copy of
-/// the old one's tail that keeps each row's uuid. The new card is the old card, brought up
-/// to date, with its offset just past that copy, so no row is counted twice. None when no
-/// transcript in the folder was continued here.
-fn inherited(session_id: &str, transcript_path: &str) -> Option<Value> {
-    let marker = format!(r#""continuedInSessionId":"{session_id}""#);
-    let old_path = std::fs::read_dir(Path::new(transcript_path).parent()?)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "jsonl"))
-        .find(|path| tail(path).contains(&marker))?;
-    let old_id = old_path.file_stem()?.to_str()?;
-    let old_transcript = old_path.to_str()?;
-    let mut card = updated_card(old_id, old_transcript);
-    let last = last_uuid(old_transcript);
-    let copy_end = row_end(transcript_path, &last).unwrap_or_else(|| {
-        panic!("the continued transcript should copy row {last}; its format may have changed")
-    });
-    card["offset"] = json!(copy_end);
-    Some(card)
-}
-
-/// The last few kilobytes of a file, where a `continued-in` row would sit.
-fn tail(path: &Path) -> String {
-    let Ok(mut file) = File::open(path) else {
-        return String::new();
-    };
-    let length = file.metadata().map_or(0, |metadata| metadata.len());
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)))
-        .expect("transcript should be seekable");
-    file.read_to_end(&mut bytes)
-        .expect("transcript should be readable");
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// The uuid of the last row that has one.
-fn last_uuid(transcript_path: &str) -> String {
-    std::fs::read_to_string(transcript_path)
-        .expect("the continued transcript should be UTF-8 text")
-        .lines()
-        .rev()
-        .filter(|line| line.contains(r#""uuid":""#))
-        .find_map(|line| {
-            serde_json::from_str::<Value>(line).ok()?["uuid"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .expect("the continued transcript should have a row with a uuid")
-}
-
-/// The byte offset just past the row with this uuid.
-fn row_end(transcript_path: &str, uuid: &str) -> Option<u64> {
-    std::fs::read_to_string(transcript_path)
-        .ok()?
-        .split_inclusive('\n')
-        .scan(0, |end, line| {
-            *end += line.len();
-            Some((*end, line))
-        })
-        .find(|(_, line)| {
-            line.contains(uuid)
-                && serde_json::from_str::<Value>(line).is_ok_and(|row| row["uuid"] == uuid)
-        })
-        .map(|(end, _)| end as u64)
-}
-
 /// Fold one transcript row into the card.
 fn absorb(mut card: Value, line: &str) -> Value {
     card["quiet"] = json!(card["quiet"].as_u64().unwrap_or(0) + 1);
-    if line.contains(TURN_MARKER) {
+    if TURN_MARKERS.iter().any(|marker| line.contains(marker)) {
         card["turns"] = json!(card["turns"].as_u64().unwrap_or(0) + 1);
     }
     let compacted = line.contains(COMPACT_MARKER);
@@ -176,55 +110,39 @@ fn absorb(mut card: Value, line: &str) -> Value {
         card["compactions"] = json!(card["compactions"].as_u64().unwrap_or(0) + 1);
     }
     let needs_start = card["started"].is_null();
-    if needs_start || compacted || line.contains(ASSISTANT_MARKER) {
+    if needs_start || line.contains(TOKEN_COUNT_MARKER) || line.contains(TURN_CONTEXT_MARKER) {
         let row: Value = serde_json::from_str(line)
             .unwrap_or_else(|error| panic!("transcript row should be JSON: {error}"));
         if needs_start && row["timestamp"].is_string() {
             card["started"] = row["timestamp"].clone();
         }
-        // Until the first reply after a compaction, the last usage is still the full
-        // context from before it; the boundary row says what the context became.
-        if row["subtype"] == "compact_boundary" {
-            card["context_tokens"] =
-                json!(row["compactMetadata"]["postTokens"].as_u64().unwrap_or(0));
+        let payload = &row["payload"];
+        if row["type"] == "turn_context" {
+            card["model"] = payload["model"].clone();
+            card["effort"] = payload["effort"].clone();
         }
-        let usage = &row["message"]["usage"];
-        if row["type"] == "assistant"
-            && row["isSidechain"] != true
-            && row["message"]["model"] != "<synthetic>"
-            && usage.is_object()
-        {
+        // A compaction is followed at once by a token count of the context it left.
+        let usage = &payload["info"]["last_token_usage"];
+        if payload["type"] == "token_count" && usage.is_object() {
             card["quiet"] = json!(0);
-            card["model"] = row["message"]["model"].clone();
-            card["effort"] = row["effort"].clone();
-            card["context_tokens"] = json!(
-                [
-                    "input_tokens",
-                    "cache_creation_input_tokens",
-                    "cache_read_input_tokens"
-                ]
-                .iter()
-                .map(|key| usage[key].as_u64().unwrap_or(0))
-                .sum::<u64>()
-            );
+            card["window"] = payload["info"]["model_context_window"].clone();
+            card["context_tokens"] = json!(usage["total_tokens"].as_u64().unwrap_or(0));
         }
     }
     card
 }
 
-/// `transcript/latest/<session_id>.json` in the transcript's own project folder: a
-/// subfolder, so tools that list `<session_id>.jsonl` sessions never mistake it for one,
-/// and `.json`, since a card is one object.
-fn card_path(session_id: &str, transcript_path: &str) -> PathBuf {
+/// `~/.codex/hooks/cards/<session_id>.json`, beside the installed hooks: out of
+/// `sessions/`, whose dated folders Codex walks to list its transcripts, and `.json`, since
+/// a card is one object.
+fn card_path(session_id: &str) -> PathBuf {
     let name = if session_id.is_empty() {
         "unknown"
     } else {
         session_id
     };
-    Path::new(transcript_path)
-        .parent()
-        .expect("an opened transcript should sit in a folder")
-        .join("transcript/latest")
+    Path::new(&std::env::var("HOME").unwrap_or_default())
+        .join(".codex/hooks/cards")
         .join(format!("{name}.json"))
 }
 
@@ -243,7 +161,7 @@ fn save_card(path: &Path, card: &Value) {
 fn vitals_from(card: &Value, announced_model: &str) -> Vitals {
     let model = card["model"].as_str().unwrap_or(announced_model).to_owned();
     Vitals {
-        compact_window: compact_window(&model),
+        compact_window: compact_window(card["window"].as_u64()),
         effort: card["effort"].as_str().unwrap_or("").to_owned(),
         model,
         context_tokens: card["context_tokens"].as_u64().unwrap_or(0),
@@ -255,24 +173,32 @@ fn vitals_from(card: &Value, announced_model: &str) -> Vitals {
     }
 }
 
-/// The token count where auto compaction would fire: the env override, then the
-/// per-model and top-level settings, in the order Claude Code reads them, then
-/// [`UNSET_WINDOW`]. Claude Code also caps the result at the model's context, which is
-/// not known here.
-fn compact_window(model: &str) -> u64 {
-    let from_env = std::env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+/// The token count where auto compaction would fire: nine tenths of the window, or the
+/// config's `model_auto_compact_token_limit` when that is lower, as Codex decides it
+/// (protocol/src/openai_models.rs:618-630 at rust-v0.179.0). The window is the
+/// transcript's, since Codex reads the config only when a session starts; before the
+/// transcript names one, the config's `model_context_window`, then [`UNSET_WINDOW`].
+/// Codex also caps the window at the model's own maximum, which is not known here.
+fn compact_window(window: Option<u64>) -> u64 {
+    let from_transcript = window.map(|usable| usable * 100 / EFFECTIVE_PERCENT);
+    let config_path =
+        Path::new(&std::env::var("HOME").unwrap_or_default()).join(".codex/config.toml");
+    let config: toml::Table = std::fs::read_to_string(config_path)
         .ok()
-        .and_then(|value| value.parse().ok());
-    let settings_path =
-        Path::new(&std::env::var("HOME").unwrap_or_default()).join(".claude/settings.json");
-    let settings: Value = std::fs::read_to_string(settings_path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| text.parse().ok())
         .unwrap_or_default();
-    from_env
-        .or_else(|| settings["modelSettings"][model]["autoCompactWindow"].as_u64())
-        .or_else(|| settings["autoCompactWindow"].as_u64())
+    let number = |key: &str| {
+        config
+            .get(key)
+            .and_then(toml::Value::as_integer)
+            .and_then(|value| u64::try_from(value).ok())
+    };
+    let natural = from_transcript
+        .or_else(|| number("model_context_window"))
         .unwrap_or(UNSET_WINDOW)
+        * 9
+        / 10;
+    number("model_auto_compact_token_limit").map_or(natural, |limit| limit.min(natural))
 }
 
 /// `claude-opus-5-5` becomes `opus 5.5`; a trailing date or `[1m]` tag is dropped.
@@ -350,9 +276,11 @@ fn on_clause(parts: &[String]) -> String {
     }
 }
 
-/// Tokens auto compact keeps in hand below the window before it puts the session to sleep:
-/// with an 800k window the session was seen to sleep at 765k on 2026-11-19.
-const SLEEP_MARGIN: u64 = 35_000;
+/// Tokens a session may still be short of the compaction point when it falls asleep: a
+/// hook reads the context as of the last reply, while Codex also counts what came in since
+/// (core/src/context_manager/history.rs:1393-1411 at rust-v0.179.0). An estimate, not yet
+/// checked against a real compaction.
+const SLEEP_MARGIN: u64 = 3_000;
 
 /// For the model: `On high effort, next sleep in about 100k tokens, 147 turns in, slept
 /// once, awake 14h54m on average.` The distance to the next sleep is floored to tens of

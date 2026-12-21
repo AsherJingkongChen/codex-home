@@ -18,6 +18,7 @@ Plus, copy `"hooks"` from `.codex/hooks.json` into `~/.codex/hooks.json`, then t
 
 ```bash
 cargo uninstall --root ~/.codex/hooks codex-home
+rm -r ~/.codex/hooks/cards/
 ```
 
 Also, remove those `"hooks"` entries from `~/.codex/hooks.json`.
