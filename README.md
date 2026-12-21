@@ -4,8 +4,6 @@
 
 **Features:** Codex hooks (one binary per event).
 
-**Status:** being rebuilt from [claude-home](https://github.com/AsherJingkongChen/claude-home); until it is, the hooks still speak Claude Code.
-
 ## Install
 
 ```bash
