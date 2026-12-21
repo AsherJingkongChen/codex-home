@@ -88,17 +88,28 @@ pub fn text<'a>(event: &'a Event, key: &str) -> &'a str {
     event.input[key].as_str().unwrap_or("")
 }
 
-/// The shared opening of every message: `claude-home-bf6f8f2a (Thu 10-29 01:50:09 +08):`.
+/// The shared opening of every message:
+/// `SessionStart:startup says: claude-home-bf6f8f2a (Thu 10-29 01:50:09 +08):`.
 /// The project is where the session started (its `cwd`, which a `cd` in a command does not
-/// move). The event name stays out: the binary's own sentence says what moment it is.
+/// move). The event name opens it, with the source or the tool it fired for, in the words
+/// Claude Code shows the person: Codex names the event to neither the model nor the person.
 pub fn header(moment: &Moment) -> String {
     let event = &moment.event;
+    let matcher = ["source", "tool_name"]
+        .into_iter()
+        .map(|key| text(event, key))
+        .find(|value| !value.is_empty())
+        .map_or(String::new(), |value| format!(":{value}"));
     let project = Path::new(text(event, "cwd"))
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
     let id: String = text(event, "session_id").chars().take(8).collect();
-    format!("{project}-{id} ({}):", stamp(&moment.now))
+    format!(
+        "{}{matcher} says: {project}-{id} ({}):",
+        event.name,
+        stamp(&moment.now)
+    )
 }
 
 /// The house time format: `Thu 10-29 01:50:09 +08`, with the minutes of the offset only
@@ -114,8 +125,8 @@ pub fn stamp(time: &Zoned) -> String {
 }
 
 /// `header line`, then the binary's own sentence on the next line when it has one.
-/// Codex gives the model the context bare and shows the person's message under a hook
-/// line (`↳ Hook · `), so the header is what marks who speaks; the event stays out.
+/// Codex gives the model the context bare and shows the person's message under a bare hook
+/// line (`↳ Hook · `), so the header is what marks who speaks.
 fn compose(moment: &Moment, line: &str, sentence: &str) -> String {
     match sentence {
         "" => format!("{} {line}", header(moment)),
