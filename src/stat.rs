@@ -23,8 +23,19 @@ const QUESTION_WORDS: [(&str, &[&str]); 7] = [
 ];
 /// Yes-or-no questions: Chinese opens with A-not-A or 還是, English with an auxiliary
 /// before its subject.
-const YES_NO: [&str; 8] = ["是不是", "要不要", "有沒有", "會不會", "能不能", "可不可以", "是否", "還是"];
-const AUXILIARIES: [&str; 10] = ["is", "are", "do", "does", "did", "can", "could", "will", "would", "should"];
+const YES_NO: [&str; 8] = [
+    "是不是",
+    "要不要",
+    "有沒有",
+    "會不會",
+    "能不能",
+    "可不可以",
+    "是否",
+    "還是",
+];
+const AUXILIARIES: [&str; 10] = [
+    "is", "are", "do", "does", "did", "can", "could", "will", "would", "should",
+];
 const SUBJECTS: [&str; 7] = ["you", "we", "i", "they", "he", "she", "there"];
 /// A clause that opens by asking for a view asks wherever its question word sits:
 /// `你覺得 wtf vs wth 哪個更好`.
@@ -173,15 +184,22 @@ fn clauses(line: &str) -> Vec<String> {
     for (index, &character) in characters.iter().enumerate() {
         let between_han = character == ' '
             && index > 0
-            && characters.get(index + 1).is_some_and(|&next| kind(next) == Kind::Han)
+            && characters
+                .get(index + 1)
+                .is_some_and(|&next| kind(next) == Kind::Han)
             && kind(characters[index - 1]) == Kind::Han;
         if between_han {
             found.push(String::new());
             continue;
         }
-        found.last_mut().expect("found starts non-empty").push(character);
+        found
+            .last_mut()
+            .expect("found starts non-empty")
+            .push(character);
         let inside_token = character == '?'
-            && characters.get(index + 1).is_some_and(char::is_ascii_alphanumeric);
+            && characters
+                .get(index + 1)
+                .is_some_and(char::is_ascii_alphanumeric);
         if CLAUSE_ENDS.contains(&character) && !inside_token {
             found.push(String::new());
         }
@@ -216,7 +234,11 @@ fn asks(clause: &str) -> bool {
             lower
                 .strip_prefix(auxiliary)
                 .and_then(|rest| rest.strip_prefix(' '))
-                .is_some_and(|rest| SUBJECTS.iter().any(|subject| opens_with_word(rest, subject)))
+                .is_some_and(|rest| {
+                    SUBJECTS
+                        .iter()
+                        .any(|subject| opens_with_word(rest, subject))
+                })
         });
     let view = VIEW_ASKS.iter().any(|word| opened.starts_with(word))
         && QUESTION_WORDS
@@ -249,7 +271,10 @@ pub fn stat(text: &str) -> Stat {
             })
         })
         .collect();
-    let kinds: Vec<Kind> = lines.iter().flat_map(|(plain, _, _)| words(plain)).collect();
+    let kinds: Vec<Kind> = lines
+        .iter()
+        .flat_map(|(plain, _, _)| words(plain))
+        .collect();
     let count = |wanted: Kind| kinds.iter().filter(|&&found| found == wanted).count();
     Stat {
         bytes: text.len(),

@@ -73,8 +73,9 @@ fn main() -> ExitCode {
     let moment = read_moment();
     let event = &moment.event;
     let sentence = match text(event, "tool_name") {
-        "apply_patch" => patched(event.input["tool_input"]["command"].as_str().unwrap_or(""))
-            .join(" "),
+        "apply_patch" => {
+            patched(event.input["tool_input"]["command"].as_str().unwrap_or("")).join(" ")
+        }
         _ => String::new(),
     };
     send(to_model(event, for_model(&moment, &sentence)))

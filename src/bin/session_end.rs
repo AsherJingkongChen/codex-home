@@ -68,10 +68,12 @@ fn main() -> ExitCode {
 /// Terminals to try, in order: the hook's own, then the one Codex writes to. Codex starts a
 /// hook through `zsh -c`, which execs the command, so the hook's parent is Codex.
 fn terminals() -> Vec<PathBuf> {
-    let codex_stdout =
-        std::fs::read_link(format!("/proc/{}/fd/1", std::os::unix::process::parent_id()))
-            .ok()
-            .filter(|path| path.starts_with("/dev/pts"));
+    let codex_stdout = std::fs::read_link(format!(
+        "/proc/{}/fd/1",
+        std::os::unix::process::parent_id()
+    ))
+    .ok()
+    .filter(|path| path.starts_with("/dev/pts"));
     [Some(PathBuf::from("/dev/tty")), codex_stdout]
         .into_iter()
         .flatten()
