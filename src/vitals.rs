@@ -290,11 +290,11 @@ fn on_clause(parts: &[String]) -> String {
 /// checked against a real compaction.
 const SLEEP_MARGIN: u64 = 2_000;
 
-/// For the model: `On high effort, next sleep in about 100k tokens, 147 turns in, slept
+/// For the model: `On gpt-6.3-astra High, next sleep in about 100k tokens, 147 turns in, slept
 /// once, awake 14h54m on average.` The distance to the next sleep is floored to tens of
 /// thousands, and under ten thousand it reads `soon`: a coarse, forward-facing step, so the
-/// model reads a day going on rather than a budget running out. The effort is the turn's,
-/// which the model cannot feel from inside; it is left out until the transcript names one.
+/// model reads a day going on rather than a budget running out. Codex doesn't reliably show
+/// the model its own ID or effort, so name each as soon as it is known.
 pub fn model_line(vitals: &Vitals, now: &Zoned) -> String {
     let until = vitals
         .compact_window
@@ -312,12 +312,9 @@ pub fn model_line(vitals: &Vitals, now: &Zoned) -> String {
     } else {
         format!("{} turns", vitals.turns)
     };
-    let effort = match vitals.effort.as_str() {
-        "" => String::new(),
-        effort => format!("on {effort} effort, "),
-    };
+    let on = on_clause(&[model_name(&vitals.model), capitalize(&vitals.effort)]);
     capitalize(&format!(
-        "{effort}{next}, {turns} in, {}, awake {} on average.",
+        "{on}{next}, {turns} in, {}, awake {} on average.",
         how_often("slept", vitals.compactions),
         hours_minutes(awake_seconds(vitals, now)),
     ))
