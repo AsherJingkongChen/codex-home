@@ -288,7 +288,7 @@ fn on_clause(parts: &[String]) -> String {
 /// hook reads the context as of the last reply, while Codex also counts what came in since
 /// (core/src/context_manager/history.rs:1393-1411 at rust-v0.179.0). An estimate, not yet
 /// checked against a real compaction.
-const SLEEP_MARGIN: u64 = 3_000;
+const SLEEP_MARGIN: u64 = 2_000;
 
 /// For the model: `On high effort, next sleep in about 100k tokens, 147 turns in, slept
 /// once, awake 14h54m on average.` The distance to the next sleep is floored to tens of
