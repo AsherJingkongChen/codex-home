@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/bin/session_start\""
+            "command": "\"$HOME/.codex/hooks/bin/session_start\""
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/bin/session_end\""
+            "command": "\"$HOME/.codex/hooks/bin/session_end\""
           }
         ]
       }
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/bin/user_prompt_submit\""
+            "command": "\"$HOME/.codex/hooks/bin/user_prompt_submit\""
           }
         ]
       }
@@ -35,17 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/bin/post_tool_use\""
-          }
-        ]
-      }
-    ],
-    "PostToolBatch": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/bin/post_tool_batch\""
+            "command": "\"$HOME/.codex/hooks/bin/post_tool_use\""
           }
         ]
       }
@@ -55,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/bin/stop\""
+            "command": "\"$HOME/.codex/hooks/bin/stop\""
           }
         ]
       }

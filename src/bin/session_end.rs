@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use claude_home::{for_human, read_moment, text};
+use codex_home::{for_human, read_moment, text};
 
 /// The `reason` values Claude Code documents for SessionEnd, as a sentence each.
 fn explain(reason: &str) -> &'static str {

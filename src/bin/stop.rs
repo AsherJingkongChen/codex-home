@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use croner::Cron;
 use jiff::Zoned;
 
-use claude_home::stat::{amount, describe, stat};
-use claude_home::{Event, for_model, merge, read_moment, send, stamp, text, top};
+use codex_home::stat::{amount, describe, stat};
+use codex_home::{Event, for_model, merge, read_moment, send, stamp, text, top};
 
 /// `Waiting on 3 jobs.`, or nothing when no background task is in flight.
 fn waiting(event: &Event) -> Option<String> {

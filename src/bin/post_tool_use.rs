@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use claude_home::stat::amount;
-use claude_home::{Output, merge, read_event, send, text, to_human, to_model};
+use codex_home::stat::amount;
+use codex_home::{Output, merge, read_event, send, text, to_human, to_model};
 
 /// The file name alone: the model knows which file it just touched, and the person sees
 /// the tool call, so the folders only lengthen the line.

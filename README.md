@@ -1,23 +1,24 @@
-# claude-home
+# codex-home
 
-> Claude's home.
+> Codex's home.
 
-**Features:** Claude Code hooks (one binary per event).
+**Features:** Codex hooks (one binary per event).
+
+**Status:** being rebuilt from [claude-home](https://github.com/AsherJingkongChen/claude-home); until it is, the hooks still speak Claude Code.
 
 ## Install
 
 ```bash
-cargo install --locked --path . --root ~/.claude/hooks
+cargo install --locked --path . --root ~/.codex/hooks
 ```
 
-Plus, copy `"hooks"` from `.claude/settings.json` into `~/.claude/settings.json`.
+Plus, copy `"hooks"` from `.codex/hooks.json` into `~/.codex/hooks.json`, then trust them in Codex's `/hooks`.
 
 ## Uninstall
 
 ```bash
-cargo uninstall --root ~/.claude/hooks claude-home
-rm -r ~/.claude/projects/*/transcript/latest/
+cargo uninstall --root ~/.codex/hooks codex-home
 ```
 
-Also, remove those `"hooks"` entries from `~/.claude/settings.json`.
+Also, remove those `"hooks"` entries from `~/.codex/hooks.json`.
 

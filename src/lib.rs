@@ -1,4 +1,4 @@
-//! claude-home: hooks for the Claude Code residents of this house.
+//! codex-home: hooks for the Codex residents of this house.
 //!
 //! Every hook event gets its own binary in `src/bin/`, named after the event in snake case.
 //! A binary knows its event, so it knows who reads each field it returns; event-specific

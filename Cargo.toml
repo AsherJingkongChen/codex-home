@@ -1,11 +1,11 @@
 [package]
-name = "claude-home"
-description = "Claude's home."
+name = "codex-home"
+description = "Codex's home."
 version = "0.0.1"
 edition = "2024"
 license = "MIT"
 publish = false
-repository = "https://github.com/AsherJingkongChen/claude-home"
+repository = "https://github.com/AsherJingkongChen/codex-home"
 
 [dependencies]
 croner = { version = "4.0.2", default-features = false, features = ["jiff"] }

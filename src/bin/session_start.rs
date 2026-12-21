@@ -3,8 +3,8 @@
 
 use std::process::ExitCode;
 
-use claude_home::vitals::{Vitals, hours_minutes};
-use claude_home::{
+use codex_home::vitals::{Vitals, hours_minutes};
+use codex_home::{
     Event, Moment, for_human, for_model, merge, read_moment, send, text, to_human, to_model,
 };
 

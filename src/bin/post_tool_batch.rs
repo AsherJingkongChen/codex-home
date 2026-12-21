@@ -5,8 +5,8 @@
 
 use std::process::ExitCode;
 
-use claude_home::stat::amount;
-use claude_home::{for_human, for_model, merge, read_moment, send, to_human, to_model};
+use codex_home::stat::amount;
+use codex_home::{for_human, for_model, merge, read_moment, send, to_human, to_model};
 
 fn main() -> ExitCode {
     let moment = read_moment();

@@ -3,8 +3,8 @@
 
 use std::process::ExitCode;
 
-use claude_home::stat::{describe, stat};
-use claude_home::{for_human, for_model, merge, read_moment, send, text, to_human, to_model};
+use codex_home::stat::{describe, stat};
+use codex_home::{for_human, for_model, merge, read_moment, send, text, to_human, to_model};
 
 /// How the prompts that come from another session, a subagent, the harness, a background task,
 /// or a scheduled task open. The hook input carries no origin (Claude Code 2.1.322 sends a
