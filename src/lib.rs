@@ -22,6 +22,7 @@
 //! [`vitals`] for that reader, then the binary's own sentence. Output that is not JSON
 //! (exit code 2, a terminal write at SessionEnd) stays in the binary that needs it.
 
+mod history;
 pub mod stat;
 pub mod vitals;
 
@@ -71,11 +72,7 @@ pub fn read_event() -> Event {
 /// session's card up to date, so a binary that prints none of them reads the event alone.
 pub fn read_moment() -> Moment {
     let event = read_event();
-    let vitals = read_vitals(
-        text(&event, "session_id"),
-        text(&event, "transcript_path"),
-        text(&event, "model"),
-    );
+    let vitals = read_vitals(text(&event, "transcript_path"), text(&event, "model"));
     Moment {
         event,
         now: Zoned::now(),

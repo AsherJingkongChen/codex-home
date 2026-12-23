@@ -8,6 +8,13 @@ use std::path::{Path, PathBuf};
 use jiff::{Timestamp, Zoned};
 use serde_json::{Value, json};
 
+use crate::history;
+use crate::stat::{describe, stat};
+
+#[cfg(test)]
+#[path = "vitals_tests.rs"]
+mod tests;
+
 /// The window when neither the transcript nor the config gives one. Codex then falls back
 /// to the model's own context from its catalog, which a hook does not read. An unrecognized
 /// model gets 272k (models-manager/src/model_info.rs:133 at rust-v0.179.0), and for any
@@ -17,13 +24,14 @@ const UNSET_WINDOW: u64 = 272_000;
 /// model (models-manager/src/model_info.rs:137 at rust-v0.179.0), and every catalog
 /// model's on 2026-12-21. A transcript's `model_context_window` is the window times this.
 const EFFECTIVE_PERCENT: u64 = 95;
-/// A turn ends with one or the other: done, or cut short.
-const TURN_MARKERS: [&str; 2] = [r#""type":"task_complete""#, r#""type":"turn_aborted""#];
-/// A `/compact` is a task of its own, done with no message: a sleep, not a turn.
-const NO_MESSAGE_MARKER: &str = r#""last_agent_message":null"#;
-const COMPACT_MARKER: &str = r#""type":"compacted""#;
-const TOKEN_COUNT_MARKER: &str = r#""type":"token_count""#;
-const TURN_CONTEXT_MARKER: &str = r#""type":"turn_context""#;
+/// Skip large, unrelated rows before decoding JSON. Only the parsed event counts.
+const MARKERS: [&str; 5] = [
+    "task_complete",
+    "turn_aborted",
+    "compacted",
+    "token_count",
+    "turn_context",
+];
 /// Rows in a row with no token count before the format counts as changed: before the
 /// session's first reply, and after it.
 const QUIET_ROWS_BEFORE_REPLY: u64 = 200;
@@ -37,23 +45,25 @@ pub struct Vitals {
     pub turns: u64,
     pub compactions: u64,
     pub started: Option<Timestamp>,
+    pub last_reply: Option<Timestamp>,
+    pub last_message_stats: Option<String>,
 }
 
 /// Read the vitals of a session. The counts live on a card beside the transcript, in
-/// `transcript/latest/<session_id>.json`, so each call reads only the rows the
+/// `transcript/latest/<rollout-stem>.json`, so each call reads only the rows the
 /// transcript gained since the last call. A missing transcript gives zeros. Rows that no
 /// longer parse, or many rows with no token count, mean the format changed: that panics
 /// with a message, which Codex shows as a failed hook and moves on. `announced_model` is
 /// the model the event itself names, as SessionStart does; it stands in until the
 /// transcript holds a turn.
-pub fn read_vitals(session_id: &str, transcript_path: &str, announced_model: &str) -> Vitals {
-    vitals_from(&updated_card(session_id, transcript_path), announced_model)
+pub fn read_vitals(transcript_path: &str, announced_model: &str) -> Vitals {
+    vitals_from(&updated_card(Path::new(transcript_path)), announced_model)
 }
 
-/// The card of a session, brought up to date with the rows its transcript gained since the
+/// The card of a rollout, brought up to date with the rows its transcript gained since the
 /// last call, and saved. A row Codex is still writing waits for the next call; it is
 /// cut off before the text is decoded, since a half-written row can end inside a character.
-fn updated_card(session_id: &str, transcript_path: &str) -> Value {
+fn updated_card(transcript_path: &Path) -> Value {
     let Ok(mut transcript) = File::open(transcript_path) else {
         return json!({});
     };
@@ -61,8 +71,8 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
         .metadata()
         .expect("transcript should have metadata")
         .len();
-    let card_path = card_path(session_id, transcript_path);
-    let card: Value = std::fs::read_to_string(&card_path)
+    let card_path = card_path(transcript_path);
+    let mut card: Value = std::fs::read_to_string(&card_path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .filter(|card: &Value| {
@@ -83,9 +93,21 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
         .iter()
         .rposition(|&byte| byte == b'\n')
         .map_or(0, |end| end + 1);
+    if complete == 0 && offset > 0 {
+        return card;
+    }
     let text = std::str::from_utf8(&fresh[..complete])
         .expect("complete transcript rows should be UTF-8 text");
-    let mut card = text.lines().fold(card, absorb);
+    if offset == 0
+        && let Some(first) = text.lines().next()
+    {
+        let header: Value = serde_json::from_str(first).expect("invalid first transcript row");
+        history::visit_prefix(transcript_path, &header, |line| absorb(&mut card, line))
+            .expect("could not read rollout history");
+    }
+    for line in text.lines() {
+        absorb(&mut card, line);
+    }
     card["offset"] = json!(offset + complete as u64);
     let quiet = card["quiet"].as_u64().unwrap_or(0);
     let limit = match card["context_tokens"].is_null() {
@@ -102,53 +124,73 @@ fn updated_card(session_id: &str, transcript_path: &str) -> Value {
 }
 
 /// Fold one transcript row into the card.
-fn absorb(mut card: Value, line: &str) -> Value {
+fn absorb(card: &mut Value, line: &str) {
+    // A fork can copy a large prefix, including its parent's compactions and
+    // aborted turn. Count its own header for elapsed time, then skip the copy.
+    if let Some(left) = card["skip"].as_u64().filter(|&n| n > 0) {
+        card["skip"] = json!(left - 1);
+        return;
+    }
     card["quiet"] = json!(card["quiet"].as_u64().unwrap_or(0) + 1);
-    if TURN_MARKERS.iter().any(|marker| line.contains(marker)) && !line.contains(NO_MESSAGE_MARKER)
-    {
-        card["turns"] = json!(card["turns"].as_u64().unwrap_or(0) + 1);
-    }
-    let compacted = line.contains(COMPACT_MARKER);
-    if compacted {
-        card["compactions"] = json!(card["compactions"].as_u64().unwrap_or(0) + 1);
-    }
     let needs_start = card["started"].is_null();
-    if needs_start || line.contains(TOKEN_COUNT_MARKER) || line.contains(TURN_CONTEXT_MARKER) {
-        let row: Value = serde_json::from_str(line)
-            .unwrap_or_else(|error| panic!("transcript row should be JSON: {error}"));
-        if needs_start && row["timestamp"].is_string() {
-            card["started"] = row["timestamp"].clone();
+    if !needs_start && !MARKERS.iter().any(|marker| line.contains(marker)) {
+        return;
+    }
+    let row: Value = serde_json::from_str(line)
+        .unwrap_or_else(|error| panic!("transcript row should be JSON: {error}"));
+    let payload = &row["payload"];
+    if needs_start {
+        card["started"] = row["timestamp"].clone();
+        if row["type"] == "session_meta"
+            && let Some(start) = payload["subagent_history_start_ordinal"].as_u64()
+        {
+            let first = row["ordinal"].as_u64().unwrap_or(0);
+            card["skip"] = json!(start.saturating_sub(first).saturating_sub(1));
         }
-        let payload = &row["payload"];
-        if row["type"] == "turn_context" {
-            card["model"] = payload["model"].clone();
-            card["effort"] = payload["effort"].clone();
+    }
+    if row["type"] == "compacted" {
+        card["compactions"] = json!(card["compactions"].as_u64().unwrap_or(0) + 1);
+    } else if row["type"] == "turn_context" {
+        card["model"] = payload["model"].clone();
+        card["effort"] = payload["effort"].clone();
+    } else if row["type"] == "event_msg" {
+        let kind = &payload["type"];
+        if kind == "task_complete" || kind == "turn_aborted" {
+            // A manual /compact completes without a message. An aborted
+            // turn counts but has no Stop statistics to pass on.
+            let message = payload.get("last_agent_message");
+            if kind == "turn_aborted" || message != Some(&Value::Null) {
+                card["turns"] = json!(card["turns"].as_u64().unwrap_or(0) + 1);
+            }
+            // Keep the summary, not a second copy of the reply.
+            card["last_message_stats"] = match (kind.as_str(), message.and_then(Value::as_str)) {
+                (Some("task_complete"), Some(text)) => json!(describe("model", &stat(text))),
+                _ => Value::Null,
+            };
         }
         // A compaction is followed at once by a token count of the context it left.
         let usage = &payload["info"]["last_token_usage"];
-        if payload["type"] == "token_count" && usage.is_object() {
+        if kind == "token_count" && usage.is_object() {
             card["quiet"] = json!(0);
+            card["last_reply"] = row["timestamp"].clone();
             card["window"] = payload["info"]["model_context_window"].clone();
             card["context_tokens"] = json!(usage["total_tokens"].as_u64().unwrap_or(0));
         }
     }
-    card
 }
 
-/// `transcript/latest/<session_id>.json` in the transcript's own dated folder: a
-/// subfolder, so tools that list `rollout-*.jsonl` sessions never mistake it for one,
-/// and `.json`, since a card is one object.
-fn card_path(session_id: &str, transcript_path: &str) -> PathBuf {
-    let name = if session_id.is_empty() {
-        "unknown"
-    } else {
-        session_id
-    };
-    Path::new(transcript_path)
+/// A byte offset belongs to one physical file, never to its session or thread.
+fn card_path(transcript_path: &Path) -> PathBuf {
+    transcript_path
         .parent()
         .expect("an opened transcript should sit in a folder")
         .join("transcript/latest")
-        .join(format!("{name}.json"))
+        .join(
+            transcript_path
+                .file_name()
+                .expect("a transcript has a name"),
+        )
+        .with_extension("json")
 }
 
 /// Write the card through a temporary file and a rename, so a parallel hook never reads
@@ -172,6 +214,10 @@ fn vitals_from(card: &Value, announced_model: &str) -> Vitals {
         context_tokens: card["context_tokens"].as_u64().unwrap_or(0),
         turns: card["turns"].as_u64().unwrap_or(0),
         compactions: card["compactions"].as_u64().unwrap_or(0),
+        last_reply: card["last_reply"]
+            .as_str()
+            .and_then(|stamp| stamp.parse().ok()),
+        last_message_stats: card["last_message_stats"].as_str().map(str::to_owned),
         started: card["started"]
             .as_str()
             .and_then(|stamp| stamp.parse().ok()),
